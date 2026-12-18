@@ -214,6 +214,20 @@ function countCompactionRows(rows: readonly unknown[]): number {
     return n;
 }
 
+function staticConfigValue(value: unknown, seen = new Set<object>()): boolean {
+    if (value === null || typeof value === "boolean" || typeof value === "number") return true;
+    if (typeof value === "string") return !value.includes("${");
+    if (typeof value !== "object" || seen.has(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return false;
+    if (Object.hasOwn(value, "__jsExpr")) return false;
+    seen.add(value);
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const safe = Object.values(descriptors).every((descriptor) => "value" in descriptor && staticConfigValue(descriptor.value, seen));
+    seen.delete(value);
+    return safe;
+}
+
 /** Mark every compaction row of a preset plugins tree disabled. Pure: returns
  *  detached copies and never mutates the input rows (the resolved config may
  *  be shared with other consumers). */
@@ -222,9 +236,14 @@ export function disableBasicCompaction(rows: readonly unknown[], coexist = false
         if (row === null || typeof row !== "object") return row;
         const r = row as PresetRow & Record<string, unknown>;
         if (coexist && r.name === DSH_COMPACTION_BASIC_PACKAGE) {
-            const { disabled: _disabled, ...rest } = r;
-            const config = r.config !== null && typeof r.config === "object" && !Array.isArray(r.config) ? r.config : {};
-            return { ...rest, config: { ...config, auto: false } };
+            // Explicit disable wins; dynamic configs may override auto after interpolation.
+            if (r.disabled === true) return row;
+            const config = r.config;
+            if (config === undefined) return { ...r, config: { auto: false } };
+            if (config === null || typeof config !== "object" || Array.isArray(config) || !staticConfigValue(config)) {
+                return { ...r, disabled: true };
+            }
+            return { ...r, config: { ...config, auto: false } };
         }
         if (r.name === DSH_COMPACTION_BASIC_PACKAGE || r.name === DSH_COMMAND_COMPACT_PACKAGE) {
             return { ...r, disabled: true };
