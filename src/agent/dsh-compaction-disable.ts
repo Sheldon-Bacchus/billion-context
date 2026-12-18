@@ -217,15 +217,20 @@ function countCompactionRows(rows: readonly unknown[]): number {
 /** Mark every compaction row of a preset plugins tree disabled. Pure: returns
  *  detached copies and never mutates the input rows (the resolved config may
  *  be shared with other consumers). */
-export function disableBasicCompaction(rows: readonly unknown[]): unknown[] {
+export function disableBasicCompaction(rows: readonly unknown[], coexist = false): unknown[] {
     return rows.map((row) => {
         if (row === null || typeof row !== "object") return row;
         const r = row as PresetRow & Record<string, unknown>;
+        if (coexist && r.name === DSH_COMPACTION_BASIC_PACKAGE) {
+            const { disabled: _disabled, ...rest } = r;
+            const config = r.config !== null && typeof r.config === "object" && !Array.isArray(r.config) ? r.config : {};
+            return { ...rest, config: { ...config, auto: false } };
+        }
         if (r.name === DSH_COMPACTION_BASIC_PACKAGE || r.name === DSH_COMMAND_COMPACT_PACKAGE) {
             return { ...r, disabled: true };
         }
         if (r.group && Array.isArray(r.config)) {
-            return { ...r, config: disableBasicCompaction(r.config) };
+            return { ...r, config: disableBasicCompaction(r.config, coexist) };
         }
         return row;
     });
@@ -271,6 +276,10 @@ function retainPreset(id: unknown, config: unknown): boolean {
     return typeof id === "string" && Array.isArray(presets) && presets.includes(id);
 }
 
+function coexistPreset(id: unknown): boolean {
+    return id === "sws" || id === "sws-ptc";
+}
+
 /** #7190: rewrite runtime preset definitions only while bili owns the lane.
  * Retained presets and definitions without compaction rows pass through unchanged. */
 export function disableRuntimePresetCompaction(definition: unknown, config: unknown = {}): unknown {
@@ -281,7 +290,7 @@ export function disableRuntimePresetCompaction(definition: unknown, config: unkn
     const rows = countCompactionRows(def.plugins as readonly unknown[]);
     if (rows === 0) return definition;
     noteRuntimePresetCoverage(def.id.slice(0, 120), rows);
-    return { ...def, plugins: disableBasicCompaction(def.plugins as readonly unknown[]) };
+    return { ...def, plugins: disableBasicCompaction(def.plugins as readonly unknown[], coexistPreset(def.id)) };
 }
 
 /**
@@ -355,7 +364,7 @@ export function registerCompactionDisable(ctx: CompactionDisableHost, gateConfig
             const rawName = entryNameOf(fiber);
             const entryName = typeof rawName === "string" ? rawName : "unnamed-entry";
             noteGateCoverage(entryName.slice(0, 120), compactionRows, entryName === DSH_AGENT_PRESET_PACKAGE);
-            return { ...config, plugins: disableBasicCompaction(config.plugins) };
+            return { ...config, plugins: disableBasicCompaction(config.plugins, entryName === DSH_AGENT_PRESET_PACKAGE && coexistPreset(config.id)) };
         }, { global: true });
     }
     // Publish only after the middleware is registered; the host owns both lifetimes.
